@@ -248,7 +248,6 @@ export const CLOSEOUT_ITEMS = [
   'As produced storyboards in Boords',
   'All items initialed (Platform, Boords)',
   'Comment / Grade in Zoho',
-  'Renewal Boords in Zoho',
   'Dropbox Link in Zoho',
   'Final Invoice Number on Dropbox folder name',
   'Add Branding to Dropbox folder',
