@@ -91,14 +91,35 @@ function setSaveState(state, detail) {
   el.classList.toggle('is-offline', state === 'offline');
 }
 
-// The POST body: the whole db plus the knownIds set from rule 2. Union rather
-// than the load-time snapshot alone, so a row created in this tab is covered
-// too — it is in db.rows at send time, which is what makes a later deletion of
-// it reach the database.
+// The POST body: only what api/db.js actually reads, plus the knownIds set
+// from rule 2. knownIds is a union rather than the load-time snapshot alone,
+// so a row created in this tab is covered too — it is in db.rows at send
+// time, which is what makes a later deletion of it reach the database.
+//
+// NAMED FIELDS, NOT `...db`. This used to spread the whole state object, which
+// meant every save serialised and uploaded db.gmailEmails, db.clickupTasks,
+// db.gmailLabelDefs and the reference tables as well — none of which the POST
+// handler looks at. They are owned by the sync endpoints and are explicitly
+// excluded from the upsert there (see step 1 in api/db.js), so they travelled
+// the wire only to be thrown away. gmail_emails is one unbounded JSONB array
+// that grows with every synced thread and never shrinks, so that dead weight
+// grew without limit: a synchronous JSON.stringify of the whole blob on every
+// debounced save, and again inside flushNow() on every tab hide, which is a
+// main-thread stall the user feels as a freeze on each edit.
+//
+// Adding a field here is how a new piece of client-owned state reaches the
+// server. If a save stops persisting something, this list is the first place
+// to look — but check that api/db.js reads it before adding it back, because
+// anything the sync endpoints own must NOT be sent (a save would then write
+// the page's boot-time copy back over a sync that landed since).
 function buildPayload() {
   const ids = new Set(knownIds);
   for (const r of (db.rows || [])) ids.add(r.id);
-  return JSON.stringify({ ...db, knownIds: [...ids] });
+  return JSON.stringify({
+    rows: db.rows || [],
+    gmailClientPrefix: db.gmailClientPrefix || '',
+    knownIds: [...ids]
+  });
 }
 
 function flushSave() {

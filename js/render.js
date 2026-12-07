@@ -186,6 +186,48 @@ function render(){
     return new Date(a.due)-new Date(b.due);
   });
 
+  // ── EMAIL INDEX ────────────────────────────────────────────────────────────
+  // db.gmailEmails indexed by label id, built ONCE per render and shared by
+  // every project below.
+  //
+  // It used to be scanned per project instead — twice, in fact: once for the
+  // Inbox tab's unread dot and once for the Inbox panel's own table, each a
+  // full pass over every synced thread with a nested .some() over its labels.
+  // That made the cost of a render projects × emails × labels, and
+  // workspace.gmail_emails only ever grows (api/sync-gmail-threads.js merges
+  // new threads into it and never prunes), so every edit on the board got
+  // slower as the mail archive got bigger — the freeze-on-every-click.
+  //
+  // One pass over the emails, then each project reads only its own labels'
+  // buckets.
+  const emailsByLabel = new Map();
+  for (const e of (db.gmailEmails || [])) {
+    for (const lid of (e.labelIds || [])) {
+      let bucket = emailsByLabel.get(lid);
+      if (!bucket) emailsByLabel.set(lid, bucket = []);
+      bucket.push(e);
+    }
+  }
+  // The threads carrying any of `ids`, each thread once. A thread labelled for
+  // two of a project's labels appears in both buckets, and counting it twice
+  // would have overstated the unread dot — hence the identity Set rather than a
+  // plain concat. Safe to compare by identity: every bucket holds the same
+  // objects from db.gmailEmails, not copies.
+  const emailsForLabels = ids => {
+    if (!ids || !ids.length) return [];
+    if (ids.length === 1) return emailsByLabel.get(ids[0]) || [];
+    const seen = new Set();
+    const out = [];
+    for (const lid of ids) {
+      for (const e of (emailsByLabel.get(lid) || [])) {
+        if (seen.has(e)) continue;
+        seen.add(e);
+        out.push(e);
+      }
+    }
+    return out;
+  };
+
   // Group parents by status, only showing groups that have visible cards
   const groups = {};
   STATUS_CYCLE.forEach(s=>{ groups[s]=[]; });
@@ -334,7 +376,9 @@ function render(){
     gridWrap.className = 'tool-grid-wrap';
     const _ap = parent.activePanel||'none';
     const _assignedIds = (parent.gmailLabels||[]);
-    const _unread = (db.gmailEmails||[]).filter(e=>_assignedIds.some(lid=>(e.labelIds||[]).includes(lid))&&(e.labelIds||[]).includes('UNREAD')).length;
+    // From the per-render email index above, not a fresh scan of every thread.
+    const _projectEmails = emailsForLabels(_assignedIds);
+    const _unread = _projectEmails.filter(e=>(e.labelIds||[]).includes('UNREAD')).length;
     // Same treatment as the Inbox dot, but two states — most incomplete first,
     // since only one dot fits. Red: a row (auto-filed from a 💰 email, or added
     // by hand) with no vendor typed in yet, i.e. data entry not finished. Gold:
@@ -384,6 +428,29 @@ function render(){
     subWrap.className='subtask-wrap'+(activePanel!=='subtasks'?' hidden':'');
     subWrap.id='sub-'+parent.id;
 
+    // ── BUILT ONLY WHEN OPEN ───────────────────────────────────────────────
+    // This sheet, and the Inbox, Invoices and Closeout panels below it, used to
+    // be built in full for EVERY project on EVERY render and then hidden with a
+    // class — eleven panels' worth of DOM per project, of which at most one was
+    // ever on screen. The newer panels (Info, Timeline, Distro, Templates,
+    // Links) were already gated this way; these four were the originals and
+    // predate the gate.
+    //
+    // It is not just markup. Hidden, each project still paid for its whole
+    // subtask table (every column of every row), a full drag-and-drop wiring
+    // pass, a timeline join that walks every dated plan task against every
+    // deliverable, and an Inbox table row for every matching email thread —
+    // all thrown away unseen. Since render() runs on every status toggle,
+    // panel switch, tag change and strip edit (see uf()), that whole cost was
+    // paid again on each one.
+    //
+    // Nothing outside render() reaches into these panels' interiors: the ids
+    // on the tables and rows (tbody-*, tr-*) have no readers anywhere else,
+    // and the handlers in panels/subtasks.js and panels/closeout.js walk up
+    // from an element the user just clicked, which can only exist while the
+    // panel is open. setPanel() ends in render(), so opening a panel builds it.
+    const subOpen = activePanel==='subtasks';
+
     // Header and body are generated from ONE list of column keys (see
     // data/subtask-columns.js). They used to be two hardcoded sequences that
     // only agreed by position.
@@ -403,30 +470,37 @@ function render(){
     // tl is the timeline join, also built once per sheet — buildStrips walks
     // every dated plan task against every deliverable, so doing it per row
     // would repeat that for each subtask. null when no plan has been pasted.
-    const colCtx={ parent, canReorder, tl: A.tlPositionsFor(parent) };
+    if (subOpen) {
+      const colCtx={ parent, canReorder, tl: A.tlPositionsFor(parent) };
 
-    const table=document.createElement('table');
-    table.className='sheet';
-    table.innerHTML=`
-      <thead><tr>
-        ${cols.map(c=>`<th ${c.thAttr}>${c.label}</th>`).join('')}
-      </tr></thead>
-      <tbody id="tbody-${parent.id}"></tbody>`;
-    subWrap.appendChild(table);
-    const tbody=table.querySelector('tbody');
-    const visibleChildren=ui.currentFilter==='all' ? children : children.filter(c=>A.matchesFilter(c));
+      const table=document.createElement('table');
+      table.className='sheet';
+      table.innerHTML=`
+        <thead><tr>
+          ${cols.map(c=>`<th ${c.thAttr}>${c.label}</th>`).join('')}
+        </tr></thead>
+        <tbody id="tbody-${parent.id}"></tbody>`;
+      subWrap.appendChild(table);
+      const tbody=table.querySelector('tbody');
+      const visibleChildren=ui.currentFilter==='all' ? children : children.filter(c=>A.matchesFilter(c));
 
-    visibleChildren.forEach(task=>{
-      const tr=document.createElement('tr');
-      tr.id='tr-'+task.id;
-      if(canReorder) tr.dataset.idx=String(children.indexOf(task));
-      tr.innerHTML=cols.map(c=>{
-        const attr=typeof c.tdAttr==='function' ? c.tdAttr(task) : (c.tdAttr||'');
-        return `<td ${attr}>${c.cell(task,colCtx)}</td>`;
-      }).join('');
-      tbody.appendChild(tr);
-    });
-    if(canReorder) A.attachSubtaskDnD(tbody, parent.id);
+      // indexOf() per row is a scan of the sibling array, so the drag indices
+      // are taken from one pass over `children` instead — the same numbers,
+      // without the quadratic lookup on a project with many items.
+      const idxOf=new Map(children.map((c,i)=>[c,i]));
+
+      visibleChildren.forEach(task=>{
+        const tr=document.createElement('tr');
+        tr.id='tr-'+task.id;
+        if(canReorder) tr.dataset.idx=String(idxOf.get(task));
+        tr.innerHTML=cols.map(c=>{
+          const attr=typeof c.tdAttr==='function' ? c.tdAttr(task) : (c.tdAttr||'');
+          return `<td ${attr}>${c.cell(task,colCtx)}</td>`;
+        }).join('');
+        tbody.appendChild(tr);
+      });
+      if(canReorder) A.attachSubtaskDnD(tbody, parent.id);
+    }
 
     // Add-subtask control sits OUTSIDE .subtask-wrap, as a sibling after it —
     // not inside, and not as a final <tr>. Inside the wrap it inherits the
@@ -450,10 +524,19 @@ function render(){
     emailWrap.className='email-wrap'+(activePanel!=='emails'?' hidden':'');
     emailWrap.id='email-'+parent.id;
 
-    const assignedLabelIds=(parent.gmailLabels||[]);
-    const matchedEmails=(db.gmailEmails||[]).filter(e=>
-      assignedLabelIds.some(lid=>e.labelIds&&e.labelIds.includes(lid))
-    ).sort((a,b)=>new Date(b.date)-new Date(a.date));
+    if (activePanel==='emails') {
+    const assignedLabelIds=_assignedIds;
+    // Already gathered for the unread dot above, from the per-render index.
+    // Sorted on parsed timestamps rather than by constructing two Date objects
+    // inside the comparator, which is a pair of allocations per comparison.
+    const matchedEmails=_projectEmails
+      .map(e=>[Date.parse(e.date)||0, e])
+      .sort((a,b)=>b[0]-a[0])
+      .map(p=>p[1]);
+
+    // Label name lookup for the pills, built once for this project's table
+    // instead of a .find() over every label definition per pill per row.
+    const labelById=new Map((db.gmailLabelDefs||[]).map(l=>[l.id,l]));
 
     const emailTable=document.createElement('table');
     emailTable.className='email-sheet';
@@ -483,7 +566,7 @@ function render(){
         const isUnread=(email.labelIds||[]).includes('UNREAD');
         const unreadStyle=isUnread?'font-weight:700;color:var(--text)':'';
         const labelNames=(email.labelIds||[]).filter(lid=>lid!=='UNREAD'&&!(parent.gmailLabels||[]).includes(lid)).map(lid=>{
-          const lbl=(db.gmailLabelDefs||[]).find(l=>l.id===lid);
+          const lbl=labelById.get(lid);
           if(!lbl) return '';
           const displayName = lbl.name.includes('/') ? lbl.name.split('/').pop() : lbl.name;
           return `<span class="email-label-pill" style="background:${lbl.bgColor||'#dcfce7'};color:${lbl.textColor||'#14532d'}">${esc(displayName)}</span>`;
@@ -505,12 +588,15 @@ function render(){
         emailTbody.appendChild(tr);
       });
     }
+    } // end if(activePanel==='emails')
     block.appendChild(emailWrap);
 
     // ── INVOICE TABLE ──────────────────────────────────────────────────────
     const invWrap=document.createElement('div');
     invWrap.className='inv-wrap'+(activePanel!=='invoices'?' hidden':'');
     invWrap.id='inv-'+parent.id;
+
+    if (activePanel==='invoices') {
 
     const INV_TASK_LABELS={
       design:'Design', animation:'Animation', 'design-animation':'Design & Animation',
@@ -548,6 +634,10 @@ function render(){
     const invTbody=invTable.querySelector('tbody');
     const invoices=parent.invoices||[];
 
+    // Thread lookup for the Mail column, built once for this table rather
+    // than a .find() over every synced thread per invoice row.
+    const emailByThread=new Map((db.gmailEmails||[]).map(e=>[e.threadId,e]));
+
     invoices.forEach((inv,idx)=>{
       const tr=document.createElement('tr');
       // Invoices are always shown in full — no filtering applies to this
@@ -560,7 +650,7 @@ function render(){
             // Live thread first (its sender tracks the newest message); the
             // snapshot taken when the row was filed covers a thread that has
             // since dropped out of the synced set.
-            const m=(db.gmailEmails||[]).find(e=>e.threadId===inv.threadId)||{from:inv.mailFrom,subject:inv.mailSubject};
+            const m=emailByThread.get(inv.threadId)||{from:inv.mailFrom,subject:inv.mailSubject};
             const from=m.from||'';
             return `<a class="inv-mail-link" href="${esc(gmailThreadUrl(inv.threadId))}" target="_blank" title="${esc(m.subject||'Open in Gmail')}">
                 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3H3a1 1 0 00-1 1v9a1 1 0 001 1h9a1 1 0 001-1v-3M10 2h4m0 0v4m0-4L7 9"/></svg>
@@ -590,6 +680,8 @@ function render(){
     });
     A.attachInvoiceDnD(invTbody, parent.id);
 
+    } // end if(activePanel==='invoices')
+
     block.appendChild(invWrap);
 
     // Add-invoice control — same treatment as add-subtask above: a sibling
@@ -615,7 +707,7 @@ function render(){
       const completed=Object.values(closeout).filter(Boolean).length;
       const pct=Math.round(completed/total*100);
 
-      coWrap.innerHTML=`
+      if (activePanel==='closeout') coWrap.innerHTML=`
         <div class="closeout-progress">
           <div class="closeout-bar-wrap"><div class="closeout-bar" id="co-bar-${parent.id}" style="width:${pct}%"></div></div>
           <span class="closeout-count" id="co-count-${parent.id}">${completed} / ${total}</span>
