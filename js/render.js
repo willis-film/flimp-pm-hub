@@ -296,13 +296,16 @@ function render(){
           </div>
         </div>
         <div class="fps-fields">
-          <!-- Shortcut for the Subtasks tool-grid button: same setPanel toggle,
-               so the two stay in sync. Rotates open while the panel is showing.
+          <!-- Collapses whichever panel is open; opens Subtasks when none is
+               (see toggleStripPanel). Rotated open while ANY panel is showing,
+               not just Subtasks — it is the strip's expand/collapse state the
+               chevron reports, which is also what the click acts on.
                Sits above the table it opens, at the head of the tags line. -->
-          <button class="fps-caret${(parent.activePanel||'none')==='subtasks'?' open':''}"
-                  title="${(parent.activePanel||'none')==='subtasks'?'Hide':'Show'} subtasks"
-                  aria-label="Toggle subtasks" aria-expanded="${(parent.activePanel||'none')==='subtasks'}"
-                  onclick="event.stopPropagation();setPanel('${parent.id}','subtasks')">
+          <button class="fps-caret${panelOpen(parent)?' open':''}"
+                  title="${panelOpen(parent)?'Hide panel':'Show subtasks'}"
+                  aria-label="${panelOpen(parent)?'Hide panel':'Show subtasks'}"
+                  aria-expanded="${panelOpen(parent)}"
+                  onclick="event.stopPropagation();A.toggleStripPanel('${parent.id}')">
             <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
           </button>
           <div class="fps-field" style="width:144px;flex-shrink:0">
@@ -824,6 +827,32 @@ function toggleLinkEdit(inputId, btnId){
 function setPanel(id, panel){
   const r=db.rows.find(x=>x.id===id); if(!r)return;
   r.activePanel = r.activePanel===panel ? 'none' : panel;
+  save(); render();
+}
+
+// Whether this strip has ANY panel showing. One place for the test because the
+// caret below reads it three times (class, title, aria-expanded) and rows
+// predating activePanel have no key at all.
+function panelOpen(row){
+  return !!row && (row.activePanel||'none')!=='none';
+}
+
+// The strip caret, under the project title. It is a COLLAPSE control first:
+// whatever panel is showing — Closeout, Links, Invoices, any of them — the
+// caret puts it away. Only when the strip is already shut does it open
+// Subtasks, which is the one people want often enough to be worth a shortcut.
+//
+// It used to be setPanel(id,'subtasks') like the Subtasks button in the tool
+// grid, which meant that with Closeout open the caret SWITCHED panels instead
+// of closing anything — the strip stayed expanded and a panel nobody asked for
+// appeared. Collapsing is what the chevron's shape promises.
+//
+// Deliberately not routed through setPanel(): its toggle is per-panel ("this
+// one again? then none"), and the caret's question is the different one of
+// "anything at all?".
+function toggleStripPanel(id){
+  const r=db.rows.find(x=>x.id===id); if(!r)return;
+  r.activePanel = panelOpen(r) ? 'none' : 'subtasks';
   save(); render();
 }
 
@@ -1425,4 +1454,4 @@ function delComment(id,idx){
 }
 
 // Register on the app bus so other modules + inline handlers can reach these.
-register({ getChildren, latestComment, render, briefIconHTML, openBriefPop, hideBriefPopSoon, closeBriefPop, openBriefEditor, saveBrief, toggleSection, toggleLinkEdit, setPanel, toggleParent, setStatus, cycleStatus, toggleField, toggleBranding, toggleTag, uf, deleteRow, openDetail, closeDetail, renderComments, stripPostComment, openStripComment, closeStripComment, editStripComment, saveStripCommentEdit, delStripComment, postComment, delComment });
+register({ getChildren, latestComment, render, briefIconHTML, openBriefPop, hideBriefPopSoon, closeBriefPop, openBriefEditor, saveBrief, toggleSection, toggleLinkEdit, setPanel, panelOpen, toggleStripPanel, toggleParent, setStatus, cycleStatus, toggleField, toggleBranding, toggleTag, uf, deleteRow, openDetail, closeDetail, renderComments, stripPostComment, openStripComment, closeStripComment, editStripComment, saveStripCommentEdit, delStripComment, postComment, delComment });
